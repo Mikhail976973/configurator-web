@@ -34,6 +34,10 @@ test("редуктор: настройки рендера не меняют де
   await expect(page.locator(".parts-tree .pt-row").first()).toBeVisible({ timeout: 90_000 });
   const rowCount = await page.locator(".parts-tree .pt-row").count();
   const grid = viewer.getByRole("checkbox", { name: "Сетка" });
+  // Сетка включена по умолчанию; прогоняем тумблер туда-обратно, чтобы
+  // проверить переключение в обе стороны.
+  await expect(grid).toBeChecked();
+  await grid.uncheck();
   await expect(grid).not.toBeChecked();
   await grid.check();
   await expect(grid).toBeChecked();
@@ -41,7 +45,7 @@ test("редуктор: настройки рендера не меняют де
   // раньше тест молча пропускал проверку, где расширения не было (например,
   // headless CI), и путь GTAO не упражнялся нигде. Теперь отсутствие флажка
   // без расширения — тоже проверяемое поведение, а при наличии расширения
-  // дополнительно сверяем пиксели: включение AO должно заметно менять картинку.
+  // дополнительно сверяем пиксели: отключение AO должно заметно менять картинку.
   const floatSupported = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     const gl = canvas.getContext("webgl2");
@@ -50,19 +54,17 @@ test("редуктор: настройки рендера не меняют де
   const ao = viewer.getByRole("checkbox", { name: "AO", exact: true });
   if (floatSupported) {
     await expect(ao).toBeVisible();
-    // Дорогой эффект по умолчанию выключен.
-    await expect(ao).not.toBeChecked();
+    // AO включён по умолчанию.
+    await expect(ao).toBeChecked();
 
     const before = await canvasHash(page);
     expect(before).toBeGreaterThan(0);
 
-    await ao.check();
-    await expect(ao).toBeChecked();
+    await ao.uncheck();
+    await expect(ao).not.toBeChecked();
     await expect
       .poll(async () => (await canvasHash(page)) !== before, { timeout: 60_000 })
       .toBe(true);
-    await ao.uncheck();
-    await expect(ao).not.toBeChecked();
   } else {
     await expect(ao).toHaveCount(0);
   }

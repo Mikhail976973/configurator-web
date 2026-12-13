@@ -82,11 +82,12 @@ let daylight: DaylightRendering;
 let resizeObserver: ResizeObserver | undefined;
 let disposed = false;
 let modelRadius = 2;
-// GTAO дорогой (несколько полноэкранных проходов на кадр): по умолчанию
-// выключен, пользователь включает флажком AO на поддерживаемых GPU.
-const ambientOcclusion = ref(false);
+// GTAO включён по умолчанию: на GPU без EXT_color_buffer_float путь
+// всё равно деградирует в обычный рендер (композера нет), а флажок AO
+// просто не показывается.
+const ambientOcclusion = ref(true);
 const aoAvailable = ref(false);
-const showGrid = ref(false);
+const showGrid = ref(true);
 
 const hoveredPart = ref<ModelPart | null>(null);
 const tooltipPos = reactive({ x: 0, y: 0 });
@@ -457,6 +458,9 @@ function initScene() {
   directionalLight.shadow.bias = -0.00015;
   scene.add(directionalLight, directionalLight.target);
   daylight = new DaylightRendering(renderer, scene, camera);
+  // Синхронизация с рефом: watch(showGrid) без immediate не срабатывает
+  // при создании daylight, сетка в daylight.ts по умолчанию скрыта.
+  daylight.setGrid(showGrid.value);
   aoAvailable.value = daylight.aoAvailable;
 
   lightHelperGroup = new THREE.Group();
