@@ -6,7 +6,7 @@
  * загрузкой каталога. Теперь состояние тестируемо и переиспользуемо,
  * а страницы (каталог / урок) просто подписываются на события.
  * ===================================================================== */
-import { reactive, ref, shallowRef, type Ref } from "vue";
+import { reactive, ref, shallowRef, watch, type Ref } from "vue";
 import type { Model, ModelPart, PartNode, TexturePack } from "../types/models";
 import type {
   ConfiguratorEvent,
@@ -67,6 +67,31 @@ export function useConfigurator(options: UseConfiguratorOptions) {
   const view = reactive({ focusOnSelectedPart: false, showPartEdges: false });
   const light = reactive({ x: 5, y: 10, z: 7 });
   const showLightHelper = ref(false);
+  // Тумблер «показать управление освещением» — по умолчанию ВЫКЛ. Это
+  // единственный источник состояния: LessonPage пробрасывает значение в
+  // ConfigSidebar и ModelViewer пропсами, как light/showLightHelper.
+  // localStorage в LMS-iframe может быть недоступен (Opaque origin,
+  // приватный режим) — чтение/запись обязаны быть безопасными, иначе
+  // setup урока падает целиком (паттерн BrowserStorageRuntime).
+  const LIGHTING_UI_KEY = "configurator:showLightingUI";
+
+  function readShowLightingUI(): boolean {
+    try {
+      return localStorage.getItem(LIGHTING_UI_KEY) === "true";
+    } catch {
+      return false;
+    }
+  }
+
+  const showLightingUI = ref(readShowLightingUI());
+
+  watch(showLightingUI, (newValue) => {
+    try {
+      localStorage.setItem(LIGHTING_UI_KEY, String(newValue));
+    } catch {
+      /* хранилище недоступно — настройка просто не запомнится */
+    }
+  });
 
   const panels = {
     sidebarOpen: ref(false),
@@ -262,6 +287,7 @@ export function useConfigurator(options: UseConfiguratorOptions) {
     view,
     light,
     showLightHelper,
+    showLightingUI,
     panels: panels as PanelState,
     onPartsLoaded,
     onAnimationsLoaded,

@@ -49,6 +49,8 @@ interface Props {
   animationLoop?: boolean;
   lightPosition?: { x: number; y: number; z: number };
   showLightHelper?: boolean;
+  /** Показывать ли управление освещением (состояние — в useConfigurator). */
+  showLightingUI?: boolean;
 }
 
 const props = defineProps<Props>();
@@ -89,9 +91,11 @@ const showGrid = ref(false);
 const hoveredPart = ref<ModelPart | null>(null);
 const tooltipPos = reactive({ x: 0, y: 0 });
 
-// Переменные для анимации
 let mixer: THREE.AnimationMixer | null = null;
-let currentAction: THREE.AnimationAction | null = null;
+let currentAction: THREE.AnimationAction | null = null; // для совместимости — первый клип
+let actions: THREE.AnimationAction[] = [];              // ВСЕ клипы
+/** Самый длинный клип: задаёт длительность общей шкалы времени и её конец. */
+let longestAction: THREE.AnimationAction | null = null;
 let currentDuration = 0;
 let clock: THREE.Clock;
 
@@ -120,12 +124,16 @@ onBeforeUnmount(() => {
   window.removeEventListener("resize", onWindowResize);
   containerRef.value?.removeEventListener("click", onCanvasClick);
   containerRef.value?.removeEventListener("mousemove", onMouseMove);
-  
+
   cancelAnimationFrame(animationId);
   if (mixer) {
     mixer.stopAllAction();
     mixer.removeEventListener("finished", onAnimationFinished);
   }
+  actions = [];
+  currentAction = null;
+  longestAction = null;
+
   daylight?.dispose();
   if (model) disposeModel(model);
   lightSprite?.material.map?.dispose();
@@ -137,17 +145,53 @@ onBeforeUnmount(() => {
   renderer?.dispose();
 });
 
+// Состояние тумблера освещения приходит пропом из useConfigurator —
+// никаких window-событий и локального storage у вьюера нет.
+watch(
+  () => props.showLightingUI,
+  (visible) => applyLightingUI(visible === true),
+);
+
+function applyLightingUI(enabled: boolean) {
+  if (!renderer) return;
+  
+  // При выключении — без ключевого света и теней: остаётся только
+  // дневное окружение daylight (IBL, hemisphere, fill/rim)
+  renderer.shadowMap.enabled = enabled;
+  renderer.shadowMap.needsUpdate = true;
+  
+  if (directionalLight) {
+    // intensity = 0 полностью отключает влияние света. 2.2 — яркость
+    // ключевого света daylight-рига (см. initScene); отдельного
+    // shadowPlane у daylight нет: тени принимает его пол (floor),
+    // а при выключенном shadowMap теней просто нет.
+    directionalLight.intensity = enabled ? 2.2 : 0;
+    directionalLight.castShadow = enabled;
+  }
+  
+  if (lightHelperGroup) {
+    lightHelperGroup.visible = enabled && (props.showLightHelper ?? true);
+  }
+  
+  if (enabled && model) {
+    model.traverse((object) => {
+      if (object instanceof THREE.Mesh) {
+        object.castShadow = true;
+        object.receiveShadow = true;
+      }
+    });
+  }
+}
+
 // Обработка движения мыши для тултипа
 function onMouseMove(event: MouseEvent) {
   if (!containerRef.value || !model) return;
 
   const rect = containerRef.value.getBoundingClientRect();
   
-  // Обновляем координаты для Raycaster (нормализованные -1..1)
   mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
   mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
-  // Обновляем позицию тултипа в пикселях (с небольшим отступом от курсора)
   tooltipPos.x = event.clientX - rect.left + 15;
   tooltipPos.y = event.clientY - rect.top + 15;
 
@@ -211,32 +255,47 @@ watch(
   { deep: true },
 );
 
-// Пауза не перематывает: с нуля начинается только повтор после конца.
+// Пауза не перематывает: с нуля начинается только повтор после конца
+// общей шкалы (самого длинного клипа), а не после конца любого клипа.
 watch(
   () => props.isAnimationPlaying,
   (isPlaying) => {
-    if (!currentAction || !mixer) return;
-    if (isPlaying && currentAction.time >= currentDuration - 1e-5) {
-      currentAction.reset().play();
+    if (!mixer || actions.length === 0) return;
+    if (isPlaying && longestAction && longestAction.time >= currentDuration - 1e-5) {
+      resetAllActions();
       mixer.update(0);
       edgePoseVersion++;
       emit("animationTimeUpdate", 0);
+      return;
     }
-    currentAction.paused = !isPlaying;
+    for (const action of actions) {
+      action.paused = !isPlaying;
+    }
+    mixer.update(0);
+    if (isPlaying) emit("animationTimeUpdate", longestAction?.time ?? 0);
   },
 );
+
+function resetAllActions(): void {
+  for (const action of actions) {
+    action.reset().play();
+    action.paused = props.isAnimationPlaying !== true;
+  }
+}
 
 // Сюда приходят только явные перемотки. Привязывать проп к текущему
 // времени нельзя: тогда каждый кадр откатывал бы микшер назад.
 watch(
   () => props.animationTime,
   (time) => {
-    if (!mixer || !currentAction || time === undefined) return;
-    const position = clampAnimationTime(time, currentDuration);
-    currentAction.time = position;
+    if (!mixer || actions.length === 0 || time === undefined) return;
+    for (const action of actions) {
+      const dur = action.getClip().duration;
+      action.time = clampAnimationTime(time, dur);
+    }
     mixer.update(0); // Поза применяется и на паузе.
     edgePoseVersion++;
-    emit("animationTimeUpdate", position);
+    emit("animationTimeUpdate", clampAnimationTime(time, currentDuration));
   },
   { flush: "sync" },
 );
@@ -244,25 +303,31 @@ watch(
 watch(
   () => props.animationSpeed,
   (speed) => {
-    if (currentAction && speed !== undefined && Number.isFinite(speed) && speed > 0) {
-      currentAction.timeScale = speed;
-    }
+    if (speed === undefined || !Number.isFinite(speed) || speed <= 0) return;
+    for (const action of actions) action.timeScale = speed;
   },
 );
 
-watch(
-  () => props.animationLoop,
-  (loop) => {
-    if (currentAction) configureLoop(currentAction, loop !== false);
-  },
-);
-
-function configureLoop(action: THREE.AnimationAction, loop: boolean) {
-  action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
-  action.clampWhenFinished = !loop;
+// Повтор у многоклиповой модели — общий, по всей шкале: каждый клип
+// играет один раз и встаёт в конечную позу (clamp), а перезапуск всех
+// клипов при достижении конца шкалы делает onAnimationFinished ниже.
+// Отдельный LoopRepeat у коротких клипов гонял бы их сегменты по кругу
+// внутри чужого таймлайна, а LoopOnce без фильтра finished-паузы ниже
+// останавливал бы всё в конце самого короткого клипа.
+function configureTimelineAction(action: THREE.AnimationAction) {
+  action.setLoop(THREE.LoopOnce, 1);
+  action.clampWhenFinished = true;
 }
 
-function onAnimationFinished() {
+function onAnimationFinished(event: { action: THREE.AnimationAction }) {
+  // Короткие клипы заканчиваются раньше общей шкалы — это не конец
+  // анимации: их позы просто удерживаются (clampWhenFinished).
+  if (event.action !== longestAction) return;
+  if (props.animationLoop !== false && props.isAnimationPlaying) {
+    resetAllActions();
+    emit("animationTimeUpdate", 0);
+    return;
+  }
   emit("animationTimeUpdate", currentDuration);
   emit("animationFinished");
 }
@@ -306,11 +371,10 @@ function updateKeyLight() {
 watch(() => props.lightPosition, updateKeyLight, { deep: true });
 watch(showGrid, (visible) => daylight?.setGrid(visible));
 
-// Видимость хелпера источника света
 watch(
   () => props.showLightHelper,
   (visible) => {
-    if (lightHelperGroup) {
+    if (lightHelperGroup && props.showLightingUI === true) {
       lightHelperGroup.visible = visible ?? true;
     }
   },
@@ -324,7 +388,6 @@ function createSunTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext("2d")!;
   const cx = size / 2, cy = size / 2;
 
-  // Лучи
   ctx.save();
   ctx.strokeStyle = "rgba(255, 210, 60, 0.85)";
   ctx.lineWidth = 2.5;
@@ -338,7 +401,6 @@ function createSunTexture(): THREE.CanvasTexture {
   }
   ctx.restore();
 
-  // Внешнее свечение
   const glow = ctx.createRadialGradient(cx, cy, 8, cx, cy, 22);
   glow.addColorStop(0, "rgba(255, 240, 100, 1)");
   glow.addColorStop(0.5, "rgba(255, 180, 30, 0.9)");
@@ -348,7 +410,6 @@ function createSunTexture(): THREE.CanvasTexture {
   ctx.arc(cx, cy, 22, 0, Math.PI * 2);
   ctx.fill();
 
-  // Яркий центр
   const core = ctx.createRadialGradient(cx - 2, cy - 2, 0, cx, cy, 9);
   core.addColorStop(0, "rgba(255, 255, 255, 1)");
   core.addColorStop(0.6, "rgba(255, 240, 120, 1)");
@@ -364,11 +425,9 @@ function createSunTexture(): THREE.CanvasTexture {
 function initScene() {
   if (!containerRef.value) return;
 
-  // Scene
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0xf0f0f0);
 
-  // Camera
   camera = new THREE.PerspectiveCamera(
     60,
     Math.max(1, containerRef.value.clientWidth) / Math.max(1, containerRef.value.clientHeight),
@@ -377,7 +436,6 @@ function initScene() {
   );
   camera.position.set(5, 3, 5);
 
-  // Renderer
   renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.setSize(
@@ -388,7 +446,6 @@ function initScene() {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap; // Для красивых мягких краев тени
   containerRef.value.appendChild(renderer.domElement);
 
-  // Controls
   controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.05;
@@ -402,7 +459,6 @@ function initScene() {
   daylight = new DaylightRendering(renderer, scene, camera);
   aoAvailable.value = daylight.aoAvailable;
 
-  // Хелпер источника света (спрайт + линия к центру)
   lightHelperGroup = new THREE.Group();
   lightHelperGroup.userData.skipAmbientOcclusion = true;
 
@@ -431,14 +487,16 @@ function initScene() {
   lightLine.computeLineDistances();
   lightHelperGroup.add(lightLine);
 
-  lightHelperGroup.visible = props.showLightHelper ?? true;
+  lightHelperGroup.visible = false;
   scene.add(lightHelperGroup);
 
   updateKeyLight();
 
-  // Raycaster for picking
   raycaster = new THREE.Raycaster();
   mouse = new THREE.Vector2();
+
+  // Применяем начальное состояние освещения
+  applyLightingUI(props.showLightingUI === true);
 }
 
 /** В исходном GLB редуктора нет ни одного материала. Нейтральная
@@ -663,7 +721,6 @@ function loadModel() {
             materialName: child.material?.name || "default",
             textureSource: getSourceTextureName(child.material),
             mesh: child,
-            // Извлечь описание из userData если есть
             description: child.userData?.description,
             metadata: child.userData,
           };
@@ -673,7 +730,6 @@ function loadModel() {
           (child as any).baseMaterial = child.material.clone();
           (child as any).originalMaterial = child.material.clone();
 
-          // Инициализировать видимость
           part.visible = true;
         }
       });
@@ -695,14 +751,31 @@ function loadModel() {
       // В glTF бывают «анимации» из одной статичной позы (например,
       // у 81-775 и TEM23). Воспроизводить там нечего.
       const playableClips = gltf.animations.filter(isPlayableClip);
+
       if (playableClips.length > 0) {
-        currentDuration = playableClips[0]!.duration;
         mixer = new THREE.AnimationMixer(model);
-        currentAction = mixer.clipAction(playableClips[0]!);
-        currentAction.timeScale = props.animationSpeed ?? 1;
-        configureLoop(currentAction, props.animationLoop !== false);
-        currentAction.play();
-        currentAction.paused = !props.isAnimationPlaying;
+
+        // Запускаем ВСЕ клипы одновременно — иначе двигается только одна деталь.
+        // Каждая деталь может быть отдельным клипом со своей длительностью,
+        // поэтому шкала времени — самый длинный клип (currentDuration),
+        // а порядок/повтор обеспечивает onAnimationFinished выше.
+        actions = playableClips.map((clip) => {
+          const action = mixer!.clipAction(clip);
+          action.timeScale = props.animationSpeed ?? 1;
+          configureTimelineAction(action);
+          action.play();
+          action.paused = props.isAnimationPlaying !== true;
+          return action;
+        });
+
+        // Первый клип держим в currentAction — UI-ползунок/время смотрят на него
+        currentAction = actions[0] ?? null;
+        currentDuration = Math.max(...playableClips.map((c) => c.duration));
+        longestAction =
+          actions.find((a) => a.getClip().duration === currentDuration) ??
+          actions[0] ??
+          null;
+
         mixer.addEventListener("finished", onAnimationFinished);
         emit("animationsLoaded", true, currentDuration);
         console.log("Воспроизводимых анимаций:", playableClips.length, "Длительность:", currentDuration);
@@ -717,6 +790,9 @@ function loadModel() {
       void partEdges.setEnabled(props.showPartEdges === true);
       emit("partsLoaded", parts, buildPartTree(model));
       console.log("Модель загружена успешно, деталей:", parts.length);
+
+      // После загрузки модели применяем состояние освещения
+      applyLightingUI(props.showLightingUI === true);
     },
     undefined,
     (error) => {
@@ -731,13 +807,15 @@ function animate() {
   animationId = requestAnimationFrame(animate);
 
   // Часы читаются каждый кадр, в том числе на паузе: иначе первый getDelta()
-  // после снятия паузы проглотит всю паузу. Скачки из фоновой вкладки
+  // после снятия паузы проглотил бы всю паузу. Скачки из фоновой вкладки
   // ограничиваем, чтобы модель не прыгала вперёд.
   const delta = Math.min(clock.getDelta(), 0.1);
-  if (mixer && currentAction && props.isAnimationPlaying) {
+  if (mixer && actions.length > 0 && props.isAnimationPlaying) {
     mixer.update(delta);
     edgePoseVersion++;
-    emit("animationTimeUpdate", currentAction.time);
+    // Время общей шкалы — у самого длинного клипа, не у первого в файле.
+    const ref = longestAction ?? currentAction ?? actions[0];
+    if (ref) emit("animationTimeUpdate", ref.time);
   }
 
   controls.update();
@@ -779,12 +857,10 @@ function onCanvasClick(event: MouseEvent) {
 }
 
 function highlightPart(part: ModelPart | null) {
-  // Сбросить предыдущее выделение
   parts.forEach((p) => {
     if (p.mesh) {
       const originalMat = (p.mesh as any).originalMaterial;
       p.mesh.material = originalMat.clone();
-      // Сохранить все важные свойства материала
       p.mesh.material.transparent = originalMat.transparent;
       p.mesh.material.opacity = originalMat.opacity;
       p.mesh.material.side = originalMat.side;
@@ -792,13 +868,11 @@ function highlightPart(part: ModelPart | null) {
     }
   });
 
-  // Выделить новую деталь
   if (part && part.mesh) {
     const originalMat = (part.mesh as any).originalMaterial;
     const highlightMaterial = originalMat.clone();
     highlightMaterial.emissive = new THREE.Color(0x4a90e2);
     highlightMaterial.emissiveIntensity = 0.3;
-    // Сохранить прозрачность
     highlightMaterial.transparent = originalMat.transparent;
     highlightMaterial.opacity = originalMat.opacity;
     highlightMaterial.side = originalMat.side;
@@ -816,13 +890,11 @@ function updateOrbitTarget(part: ModelPart | null) {
     return;
   }
 
-  // Обновляем матрицы мира на случай анимаций/перемещений
   part.mesh.updateWorldMatrix(true, false);
 
   const box = new THREE.Box3().setFromObject(part.mesh);
   const center = box.getCenter(new THREE.Vector3());
 
-  // OrbitControls вращает камеру вокруг controls.target
   controls.target.copy(center);
   controls.update();
 }
@@ -839,9 +911,6 @@ function applyTexturePack(pack: TexturePack) {
     suffixes: string[],
     useSourceTexture = false,
   ) => {
-    // baseColor в пакетах ed4m назван по исходной картинке, а дополнительные
-    // PBR-мапы — по имени материала. Ограничиваем подбор по картинке только
-    // цветом, иначе каждый материал генерировал бы лишние 404-запросы.
     const keys = useSourceTexture
       ? getTextureLookupNames(part.materialName, part.textureSource, aliases)
       : getTextureLookupNames(part.materialName, undefined, aliases);
@@ -918,8 +987,6 @@ function applyTexturePack(pack: TexturePack) {
         material.needsUpdate = true;
       },
       () => {
-        // Только для деталей с исходной текстурой: у остальных отсутствие
-        // файла в пакете ожидаемо, и предупреждение было бы шумом.
         if (!part.textureSource) return;
         console.warn(
           `[текстур-пак] ${pack.name}: нет baseColor для "${part.name}" ` +
@@ -1000,12 +1067,10 @@ function applyTexturePack(pack: TexturePack) {
           const originalMat = (part.mesh as any).originalMaterial;
           const material = originalMat.clone();
 
-            // Правильно настраиваем текстуру
           texture.colorSpace = THREE.SRGBColorSpace;
-            texture.flipY = false; // Для GLTF текстур
+            texture.flipY = false;
 
           material.map = texture;
-            // Сохранить все важные свойства
             material.transparent = originalMat.transparent;
             material.opacity = originalMat.opacity;
             material.side = originalMat.side;
@@ -1028,7 +1093,6 @@ function applyTexturePack(pack: TexturePack) {
   });
 }
 
-/** Узел виден, только если виден он сам и все его предки. */
 function isEffectivelyVisible(object: THREE.Object3D | null): boolean {
   for (let o = object; o; o = o.parent) {
     if (!o.visible) return false;
@@ -1036,7 +1100,6 @@ function isEffectivelyVisible(object: THREE.Object3D | null): boolean {
   return true;
 }
 
-/** Иерархия модели один в один с файлом: группы, кости и меши. */
 function buildPartTree(root: THREE.Object3D): PartNode[] {
   return root.children.map((child) => ({
     id: child.uuid,
@@ -1047,7 +1110,6 @@ function buildPartTree(root: THREE.Object3D): PartNode[] {
 }
 
 function updatePartsVisibility(hiddenNodeIds: Set<string>) {
-  // Скрытие узла прячет всё его поддерево (так работает Object3D.visible).
   model?.traverse((object) => {
     object.visible = !hiddenNodeIds.has(object.uuid);
   });
@@ -1083,11 +1145,10 @@ function updatePartsVisibility(hiddenNodeIds: Set<string>) {
 .render-options label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
 .render-options input { accent-color: #2563eb; }
 
-/* Стили тултипа */
 .model-tooltip {
   position: absolute;
   z-index: 1000;
-  pointer-events: none; /* Чтобы тултип не мешал рейкасту */
+  pointer-events: none;
   background: rgba(28, 28, 28, 0.9);
   color: white;
   padding: 8px 12px;

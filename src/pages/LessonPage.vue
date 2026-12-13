@@ -20,7 +20,7 @@
         :href="catalogHref()"
         @click="onBack"
       >
-        ← Каталог моделей
+        ← К каталогу
       </a>
       <h1 class="lesson-title">{{ model.name }}</h1>
     </header>
@@ -40,6 +40,7 @@
           :selected-texture-pack="selectedTexturePack"
           :light-position="light"
           :show-light-helper="showLightHelper"
+          :show-lighting-ui="showLightingUI"
           :title="model.name"
           @select-part="selectPart"
           @select-texture-pack="selectTexturePack"
@@ -49,6 +50,7 @@
           @reset="resetConfiguration"
           @light-position-change="updateLightPosition"
           @light-helper-toggle="showLightHelper = $event"
+          @toggle-lighting-ui="onToggleLightingUI"
         />
 
         <!-- Кнопка-закладка-->
@@ -57,8 +59,8 @@
           @click="toggleSidebar"
           :aria-label="
             panels.sidebarOpen.value
-              ? 'Закрыть панель конфигуратора'
-              : 'Открыть панель конфигуратора'
+              ? 'Закрыть панель настроек'
+              : 'Открыть панель настроек'
           "
           :aria-expanded="panels.sidebarOpen.value"
           aria-controls="configurator-sidebar"
@@ -141,6 +143,7 @@
           :animation-loop="animation.loop"
           :light-position="light"
           :show-light-helper="showLightHelper"
+          :show-lighting-ui="showLightingUI"
           @parts-loaded="onPartsLoaded"
           @part-click="selectPart"
           @animations-loaded="onAnimationsLoaded"
@@ -183,8 +186,8 @@
           @click="toggleInfoPanel"
           :aria-label="
             panels.infoPanelOpen.value
-              ? 'Закрыть информацию о модели'
-              : 'Открыть информацию о модели'
+              ? 'Закрыть панель информации о модели'
+              : 'Открыть панель информации о модели'
           "
           :aria-expanded="panels.infoPanelOpen.value"
           aria-controls="model-info-panel"
@@ -302,6 +305,7 @@ const {
   view,
   light,
   showLightHelper,
+  showLightingUI,
   panels,
   onPartsLoaded,
   onAnimationsLoaded,
@@ -324,6 +328,12 @@ const {
   resetConfiguration,
   toggleFocusMode,
 } = useConfigurator({ model: props.model, onEvent: onConfiguratorEvent });
+
+/** Тумблер блока освещения: состояние живёт в useConfigurator (и в
+ *  localStorage там же), сюда приходит только значение из сайдбара. */
+function onToggleLightingUI(value: boolean): void {
+  showLightingUI.value = value;
+}
 
 // Заголовок вкладки/фрейма в LMS: имя урока, а не «Конфигуратор».
 onMounted(() => {

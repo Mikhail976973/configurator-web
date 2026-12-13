@@ -243,3 +243,4 @@ Compress-Archive -Path scorm-package\* -DestinationPath configurator-web-scorm20
 - Камера, размеры пола, область теней и радиус AO автоматически адаптируются под габариты каждой модели. Исходные GLB/GLTF, текстуры и анимации не заменяются. Для исходного редуктора без материалов используется нейтральная металлическая подложка только на уровне просмотрщика (не замена авторским текстурам).
 
 Запуск: `npm ci`, затем `npm run dev`. Для демонстрации откройте `/index.html?lesson=reductor` либо выберите редуктор в каталоге. Сборка: `npm run build`. Проверка рендера: `npx playwright test tests/render-quality.spec.ts` (после установки Chromium для Playwright).
+
