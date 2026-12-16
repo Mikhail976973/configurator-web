@@ -47,7 +47,7 @@
           @toggle-node-visibility="toggleNodeVisibility"
           @hide-all="() => setAllVisible(false)"
           @show-all="() => setAllVisible(true)"
-          @reset="resetConfiguration"
+          @reset="resetLessonConfiguration"
           @light-position-change="updateLightPosition"
           @light-helper-toggle="showLightHelper = $event"
           @toggle-lighting-ui="onToggleLightingUI"
@@ -103,6 +103,17 @@
       />
 
       <div class="viewer-wrapper">
+        <label v-if="selectedPart" class="part-material">
+          Материал детали
+          <select
+            :value="polishedPartIds.has(selectedPart.id) ? 'polished' : 'original'"
+            @change="changePartMaterial"
+          >
+            <option value="original">Исходный материал</option>
+            <option value="polished">Полированный металл</option>
+          </select>
+        </label>
+
         <div
           class="focus-controls-wrapper"
           :class="{
@@ -132,6 +143,7 @@
 
         <ModelViewer
           :model-path="model.path!"
+          :polished-part-ids="polishedPartIds"
           :selected-part="selectedPart"
           :selected-texture-pack="selectedTexturePack"
           :hidden-node-ids="hiddenNodeIds"
@@ -229,7 +241,7 @@
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, onMounted, watch } from "vue";
+import { defineAsyncComponent, onMounted, shallowRef, watch } from "vue";
 import AnimationControls from "@/configurator/components/AnimationControls.vue";
 import ConfigSidebar from "@/configurator/components/ConfigSidebar.vue";
 import ModelInfoPanel from "@/configurator/components/ModelInfoPanel.vue";
@@ -329,6 +341,25 @@ const {
   toggleFocusMode,
 } = useConfigurator({ model: props.model, onEvent: onConfiguratorEvent });
 
+const polishedPartIds = shallowRef(new Set<string>());
+
+function changePartMaterial(event: Event) {
+  const part = selectedPart.value;
+  if (!part) return;
+  const ids = new Set(polishedPartIds.value);
+  if ((event.target as HTMLSelectElement).value === "polished") {
+    ids.add(part.id);
+  } else {
+    ids.delete(part.id);
+  }
+  polishedPartIds.value = ids;
+}
+
+function resetLessonConfiguration() {
+  polishedPartIds.value = new Set();
+  resetConfiguration();
+}
+
 /** Тумблер блока освещения: состояние живёт в useConfigurator (и в
  *  localStorage там же), сюда приходит только значение из сайдбара. */
 function onToggleLightingUI(value: boolean): void {
@@ -361,7 +392,8 @@ watch(
 .lesson-bar {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 8px 16px;
+  flex-wrap: wrap;
   flex-shrink: 0;
   padding: 8px 16px;
   background: #fff;
@@ -389,6 +421,35 @@ watch(
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.part-material {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 12;
+  display: grid;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 220px;
+  max-width: calc(100% - 64px);
+  padding: 12px;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  font-size: 14px;
+  color: #00364a;
+}
+
+.part-material select {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid #aebac3;
+  border-radius: 6px;
+  font: inherit;
+  background: #fff;
+  color: inherit;
 }
 
 .configurator {
